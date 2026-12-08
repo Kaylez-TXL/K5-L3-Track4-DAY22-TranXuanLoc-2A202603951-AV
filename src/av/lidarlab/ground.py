@@ -108,8 +108,49 @@ def ransac_ground(xyz, iters: int = 100, dist: float = 0.15, seed=1, max_range: 
     Returns:
         dict ``{normal [a, b, c], d, inliers (count of best RANSAC plane), candidates (m), height (n,) float32}``.
     """
-    # TODO 2: write your code here (see README).
-    raise NotImplementedError("TODO 2")
+    points = np.asarray(xyz, dtype=np.float32).reshape(-1, 3).astype(np.float64)
+    near = points[points[:, 0] ** 2 + points[:, 1] ** 2 <= max_range ** 2]
+    candidates = near[::max(1, len(near) // sample)]
+    x, y, z = candidates.T
+    rng = np.random.default_rng(seed)
+    best_mask = None
+    best_count = -1
+    if len(candidates) >= 3:
+        triples = np.array([rng.choice(len(candidates), 3, replace=False) for _ in range(iters)], dtype=int)
+        if len(triples):
+            p0, p1, p2 = candidates[triples].transpose(1, 0, 2)
+            normals = np.cross(p1 - p0, p2 - p0)
+            lengths = np.linalg.norm(normals, axis=1)
+            valid = (lengths >= 1e-9) & (np.abs(normals[:, 2]) >= min_normal_z * lengths)
+            normals = normals[valid] / lengths[valid, None]
+            normals[normals[:, 2] < 0] *= -1
+            offsets = -np.sum(normals * p0[valid], axis=1)
+            for (a, b, c), offset in zip(normals, offsets):
+                mask = np.abs(a * x + b * y + c * z + offset) <= dist
+                count = int(np.count_nonzero(mask))
+                if count > best_count:
+                    normal, d = np.array([a, b, c]), offset
+                    best_mask, best_count = mask, count
+
+    if best_mask is None:
+        normal = np.array([0.0, 0.0, 1.0])
+        d = -float(np.percentile(z, 5)) if len(z) else 0.0
+        best_mask = np.abs(z + d) <= dist
+        best_count = 0
+
+    if np.count_nonzero(best_mask) >= 3:
+        inliers = candidates[best_mask]
+        design = np.column_stack((inliers[:, :2], np.ones(len(inliers))))
+        (slope_x, slope_y, intercept), _, rank, _ = np.linalg.lstsq(design, inliers[:, 2], rcond=None)
+        length = math.sqrt(1 + slope_x ** 2 + slope_y ** 2)
+        if rank == 3 and 1 / length >= min_normal_z:
+            normal = np.array([-slope_x, -slope_y, 1.0]) / length
+            d = -intercept / length
+
+    a, b, c = normal
+    height = (a * points[:, 0] + b * points[:, 1] + c * points[:, 2] + d).astype(np.float32)
+    return {"normal": normal.tolist(), "d": float(d), "inliers": best_count,
+            "candidates": len(candidates), "height": height}
 
 
 def plane_z(g, x, y):
